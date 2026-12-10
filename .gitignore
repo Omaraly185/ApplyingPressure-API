@@ -1,2 +1,10 @@
 /node_modules
 .env
+
+# spreadsheet uploads and generated data exports - contain real client data
+*.xlsx
+legacy-jobs-*.csv
+legacy-jobs-*.sql
+address-backfill*.csv
+address-backfill*.sql
+scripts/resolved-links.json

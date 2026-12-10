@@ -11,6 +11,7 @@
     "moment": "^2.29.4",
     "nodemailer": "^6.9.3",
     "pg": "^8.23.0",
-    "prerender-node": "^3.8.0"
+    "prerender-node": "^3.8.0",
+    "stripe": "^23.3.0"
   }
 }
