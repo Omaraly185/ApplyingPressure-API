@@ -1,7 +1,8 @@
 {
   "scripts": {
     "build": "echo 'No build step'",
-    "migrate": "node scripts/migrate.js"
+    "migrate": "node scripts/migrate.js",
+    "dev:location": "node scripts/dev-location-server.js"
   },
   "dependencies": {
     "cors": "^2.8.5",
@@ -13,5 +14,8 @@
     "pg": "^8.23.0",
     "prerender-node": "^3.8.0",
     "stripe": "^23.3.0"
+  },
+  "devDependencies": {
+    "pg-mem": "^3.0.14"
   }
 }

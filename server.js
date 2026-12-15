@@ -155,6 +155,7 @@ app.post("/events", async (req, res) => {
     servicePrice,
     total,
     quoteMin,
+    smsConsent,
   } = req.body;
   if (!selectedDate || !selectedTime) {
     return res.status(400).json({
@@ -195,8 +196,8 @@ app.post("/events", async (req, res) => {
     const needsDeposit = payments.depositsEnabled();
     const amountCents = needsDeposit ? payments.depositAmountCents(quoteMin) : null;
     const insertResult = await pool.query(
-      `INSERT INTO bookings (name, phone, email, date_time, service, service_price, total, car_type, address, zipcode, status, deposit_amount, google_event_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+      `INSERT INTO bookings (name, phone, email, date_time, service, service_price, total, car_type, address, zipcode, status, deposit_amount, google_event_id, sms_consent, tracking_token)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
        RETURNING id`,
       [
         name,
@@ -212,6 +213,8 @@ app.post("/events", async (req, res) => {
         needsDeposit ? "pending_deposit" : "confirmed",
         needsDeposit ? amountCents / 100 : null,
         createdEvent.data.id || null,
+        smsConsent === true,
+        require("crypto").randomBytes(24).toString("hex"),
       ],
     );
     const bookingId = insertResult.rows[0].id;
@@ -314,6 +317,8 @@ function requireAdminKey(req, res, next) {
   next();
 }
 
+app.use(require("./location")({ pool, requireAdminKey }));
+
 const BOOKING_FIELDS = ["name", "phone", "date_time", "service", "service_price", "total", "car_type", "address", "zipcode"];
 
 app.get("/bookings", requireAdminKey, async (req, res) => {
@@ -367,4 +372,5 @@ app.delete("/bookings/:id", requireAdminKey, async (req, res) => {
 
 app.listen(port, () => {
   console.log(`Server is running on port ${port}`);
+  require("./reminders").startReminderJob({ sendMail });
 });
