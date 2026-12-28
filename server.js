@@ -1,7 +1,7 @@
 const express = require("express");
 const { google } = require("googleapis");
 const moment = require("moment");
-const keys = require("./applying-pressure-388505-61bbc5c65b27.json");
+const keys = require("./googleKeys");
 const https = require("https");
 const BREVO_API_KEY = process.env.BREVO_API_KEY;
 const prerender = require("prerender-node");
