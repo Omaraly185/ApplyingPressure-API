@@ -142,7 +142,7 @@ app.get("/events", async (req, res) => {
       orderBy: "startTime",
       maxResults: 9999,
     });
-    console.log("Fetched events:", response.data.items);
+    console.log(`Fetched ${response.data.items.length} calendar events`);
     const events = response.data.items.map((event) => ({
       title: "Detail",
       start: new Date(event.start.dateTime || event.start.date),
@@ -235,7 +235,7 @@ app.post("/events", async (req, res) => {
       resource: event,
     });
 
-    console.log("Created event:", createdEvent.data);
+    console.log("Created calendar event:", createdEvent.data.id);
 
     const service = [ExteriorPackage, interiorPackage].filter(Boolean).join(" + ");
     const needsDeposit = payments.depositsEnabled();
