@@ -1,7 +1,7 @@
 const express = require("express");
 const { google } = require("googleapis");
 const moment = require("moment");
-const keys = require("./applying-pressure-388505-61bbc5c65b27.json");
+const keys = require("./googleKeys");
 const https = require("https");
 const BREVO_API_KEY = process.env.BREVO_API_KEY;
 const prerender = require("prerender-node");
@@ -33,6 +33,52 @@ const jwtClient = new google.auth.JWT({
   key: keys.private_key,
   scopes: ["https://www.googleapis.com/auth/calendar"],
 });
+
+const sheetsClient = new google.auth.JWT({
+  email: keys.client_email,
+  key: keys.private_key,
+  // read, and add a row when a job is completed in the field app (fieldSheet.js)
+  scopes: ["https://www.googleapis.com/auth/spreadsheets"],
+});
+
+// Field app (detailers): sign-in and jobs from the calendar. See FIELD_APP.md.
+app.use(
+  "/field",
+  require("./field")({
+    pool,
+    listEvents: (params) =>
+      google
+        .calendar({ version: "v3", auth: jwtClient })
+        .events.list({ calendarId: "applyingpressureaq@gmail.com", ...params }),
+    // The Google Sheet named by FIELD_SHEET_ID.
+    readSheet: ({ spreadsheetId, range }) =>
+      google
+        .sheets({ version: "v4", auth: sheetsClient })
+        .spreadsheets.values.get({ spreadsheetId, range })
+        .then((r) => r.data.values || []),
+    // Cells are entered as if typed (dates and formulas are understood).
+    writeSheet: ({ spreadsheetId, data }) =>
+      google
+        .sheets({ version: "v4", auth: sheetsClient })
+        .spreadsheets.values.batchUpdate({ spreadsheetId, requestBody: { valueInputOption: "USER_ENTERED", data } }),
+    // A new tab named `title`, copied from the tab named `from`, placed last.
+    copySheetTab: async ({ spreadsheetId, from, title }) => {
+      const api = google.sheets({ version: "v4", auth: sheetsClient });
+      const meta = await api.spreadsheets.get({ spreadsheetId, fields: "sheets.properties(sheetId,title)" });
+      const source = meta.data.sheets.find((s) => s.properties.title === from);
+      if (!source) throw new Error(`No "${from}" tab to copy`);
+      await api.spreadsheets.batchUpdate({
+        spreadsheetId,
+        requestBody: { requests: [{ duplicateSheet: { sourceSheetId: source.properties.sheetId, insertSheetIndex: meta.data.sheets.length, newSheetName: title } }] },
+      });
+    },
+    listSheetTabs: ({ spreadsheetId }) =>
+      google
+        .sheets({ version: "v4", auth: sheetsClient })
+        .spreadsheets.get({ spreadsheetId, fields: "sheets.properties.title" })
+        .then((r) => (r.data.sheets || []).map((s) => s.properties.title)),
+  }),
+);
 
 jwtClient.authorize((err, tokens) => {
   if (err) {
@@ -307,7 +353,15 @@ ${
 
 const ADMIN_API_KEY = process.env.ADMIN_API_KEY;
 
+// ADMIN_LOCAL_OPEN=1 lets the admin page work without a key when this API runs
+// on your own computer: only requests made from this same machine get through,
+// and the switch is ignored on Railway or with NODE_ENV=production.
+const ADMIN_LOCAL_OPEN =
+  process.env.ADMIN_LOCAL_OPEN === "1" && process.env.NODE_ENV !== "production" && !process.env.RAILWAY_ENVIRONMENT;
+const isLoopback = (req) => ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(req.socket.remoteAddress);
+
 function requireAdminKey(req, res, next) {
+  if (ADMIN_LOCAL_OPEN && isLoopback(req) && !req.headers["x-forwarded-for"]) return next();
   if (!ADMIN_API_KEY || req.headers["x-admin-key"] !== ADMIN_API_KEY) {
     return res.status(401).json({ success: false, message: "Unauthorized" });
   }

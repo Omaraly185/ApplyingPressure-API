@@ -1,5 +1,6 @@
 /node_modules
 .env
+.env.*
 
 # spreadsheet uploads and generated data exports - contain real client data
 *.xlsx
@@ -8,3 +9,10 @@ legacy-jobs-*.sql
 address-backfill*.csv
 address-backfill*.sql
 scripts/resolved-links.json
+
+# rows removed by hand, kept in case they need restoring - real client data
+deleted-bookings-backup*.json
+
+# Google service-account keys: never commit these, use GOOGLE_SERVICE_ACCOUNT_JSON
+applying-pressure-*.json
+google-service-account*.json

@@ -7,7 +7,7 @@
 //   node scripts/backfill-addresses.js "Jobs and service (2).xlsx" --from-year=2024 --limit=200
 
 const { google } = require("googleapis");
-const keys = require("../applying-pressure-388505-61bbc5c65b27.json");
+const keys = require("../googleKeys");
 const { parseWorkbook } = require("./import-legacy-jobs");
 
 const filePath = process.argv[2];
