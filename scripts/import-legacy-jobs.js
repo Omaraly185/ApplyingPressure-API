@@ -215,7 +215,14 @@ async function main() {
       const values = batch
         .map((r) => `  (${fields.map((f) => sqlLiteral(r[f])).join(", ")})`)
         .join(",\n");
-      statements.push(`INSERT INTO bookings (${columns}) VALUES\n${values};`);
+      // Skip any row whose name + date_time already exist, so the file is safe
+      // to paste even if it overlaps rows already in the table.
+      const casts = { date_time: "::timestamptz", service_price: "::numeric", total: "::numeric" };
+      const selectList = fields.map((f) => `v.${f}${casts[f] || ""}`).join(", ");
+      statements.push(
+        `INSERT INTO bookings (${columns})\nSELECT ${selectList} FROM (VALUES\n${values}\n) AS v(${columns})\n` +
+          `WHERE NOT EXISTS (SELECT 1 FROM bookings b WHERE b.name = v.name AND b.date_time = v.date_time::timestamptz);`,
+      );
     }
     fs.writeFileSync(sqlPath, statements.join("\n\n"));
     console.log(`\nWrote ${allRecords.length} rows as ${statements.length} INSERT statement(s) to ${sqlPath}.`);

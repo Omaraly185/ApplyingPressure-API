@@ -1,4 +1,7 @@
 {
+  "engines": {
+    "node": "22.x"
+  },
   "scripts": {
     "build": "echo 'No build step'",
     "migrate": "node scripts/migrate.js",

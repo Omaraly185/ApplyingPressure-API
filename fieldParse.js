@@ -184,4 +184,17 @@ const isJobTitle = (title) => !NOT_A_JOB.test(String(title || ""));
 const JOB_WORDS = /appointment|details?\b|detailing|maintenance|wash|wax|ceramic|coating|polish/i;
 const hasJobTitle = (title) => JOB_WORDS.test(String(title || ""));
 
-module.exports = { parseDescription, vehicleType, formatPhone, isJobTitle, hasJobTitle };
+// The price as the calendar note's service line has it:
+//   "gold & standard $250"                                   -> { total: 250, range: null }
+//   "Exterior and Interior, 205-305, Wash & Wax ($125), ..."  -> { total: null, range: [205, 305] }
+// The second is a website booking: an estimate between two amounts, not one
+// price (the amounts in brackets after it are each package's own range).
+function notePrice(service) {
+  const s = String(service || "");
+  const range = /(?:^|,)\s*\$?(\d{2,5})\s*-\s*\$?(\d{2,5})\s*(?=,|$)/.exec(s);
+  if (range && Number(range[1]) <= Number(range[2])) return { total: null, range: [Number(range[1]), Number(range[2])] };
+  const last = [...s.matchAll(/\$\s?(\d{2,5}(?:\.\d{1,2})?)/g)].pop();
+  return { total: last ? Number(last[1]) : null, range: null };
+}
+
+module.exports = { parseDescription, vehicleType, formatPhone, isJobTitle, hasJobTitle, notePrice };

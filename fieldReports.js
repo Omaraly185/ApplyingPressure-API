@@ -12,6 +12,7 @@
 // A completed job always ends up in the bookings table too: the report is
 // linked to its booking, and a job that had none gets a booking row.
 const express = require("express");
+const { notePrice } = require("./fieldParse");
 
 const KINDS = ["damage", "before", "after"];
 const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];
@@ -37,6 +38,17 @@ function sniff(buf) {
   return null;
 }
 
+// The price history of a job: what it was booked at, every price the detailer
+// quoted the client, what was charged, and later corrections. Kept in the
+// report's progress (priceLog), oldest first:
+//   { stage: "booked" | "quoted" | "final" | "edited", at, by, service, lines, upsells, level, total, estimate }
+// The app writes the entries; they are stored as sent, within these limits.
+function priceLogFrom(v) {
+  if (!Array.isArray(v)) return null;
+  const log = v.filter((e) => e && typeof e === "object" && !Array.isArray(e)).slice(-40);
+  return JSON.stringify(log).length <= 30000 ? log : null;
+}
+
 function toReport(r) {
   const iso = (d) => (d ? new Date(d).toISOString() : null);
   return {
@@ -59,6 +71,8 @@ function toReport(r) {
     finalService: r.updated_service || null,
     upsells: Array.isArray(r.upsells) ? r.upsells : [],
     finalPrice: r.final_price == null ? null : Number(r.final_price),
+    quote: r.quote == null ? null : Number(r.quote), // what the client was quoted
+    priceLog: r.progress && Array.isArray(r.progress.priceLog) ? r.progress.priceLog : [],
     editedAt: r.edited_at ? new Date(r.edited_at).toISOString() : null,
     editedBy: r.edited_by || null,
     // Once a job has been corrected in the app, the report's own copy of the
@@ -96,7 +110,7 @@ module.exports = function fieldReports({ router, pool, requireUser, bookingColum
       const r = await pool.query(
         `SELECT id, job_key, booking_id, detailer_email, detailer_name, arrived_at, arrived_distance_m, arrived_override,
                 detailing_started_at, detailing_finished_at, completed_at, worked_minutes, inspection_notes, checklist,
-                before_photos_skipped, after_photos_skipped, photo_list, updated_service, upsells, final_price, status, progress, edited_at, edited_by,
+                before_photos_skipped, after_photos_skipped, photo_list, updated_service, upsells, final_price, quote, status, progress, edited_at, edited_by,
                 customer, phone, address, vehicle, vehicle_type, booking_notes
            FROM job_reports WHERE job_key = ANY($1::text[]) OR booking_id = ANY($2::int[])`,
         [jobKeys.map(String), bookingIds.filter((n) => Number.isInteger(n))],
@@ -136,8 +150,9 @@ module.exports = function fieldReports({ router, pool, requireUser, bookingColum
     const scheduledAt = when(b.scheduledAt);
     // The price: the booking's when the app had one, otherwise the last "$200"
     // style amount written in the service line of the calendar note.
-    const priced = [...String(b.service || "").matchAll(/\$\s?(\d{2,5}(?:\.\d{1,2})?)/g)].pop();
-    const quote = Number.isFinite(Number(b.quote)) && b.quote !== null && b.quote !== "" ? Math.min(1e6, Math.max(0, Number(b.quote))) : priced ? Number(priced[1]) : null;
+    // (a website booking's note has an estimate between two amounts, which is not a quote)
+    const priced = notePrice(b.service).total;
+    const quote = Number.isFinite(Number(b.quote)) && b.quote !== null && b.quote !== "" ? Math.min(1e6, Math.max(0, Number(b.quote))) : priced;
     const checklist = (Array.isArray(b.checklist) ? b.checklist : []).slice(0, 100).map((c) => ({
       section: text(c && c.section, 80) || "",
       task: text(c && c.task, 200) || "",
@@ -196,7 +211,12 @@ module.exports = function fieldReports({ router, pool, requireUser, bookingColum
       // When the client was texted their summary link. Kept in the completed
       // report's progress, so saving the job again never texts them twice.
       const summaryTextAt = (existing && existing.status === "completed" && existing.progress && existing.progress.summaryTextAt) || null;
-      if (!draft && summaryTextAt) progress = { summaryTextAt };
+      // A completed report keeps two things in progress: that, and the price
+      // history (the one sent now, or else the one already saved).
+      if (!draft) {
+        const priceLog = priceLogFrom(b.priceLog) || (existing && existing.progress && priceLogFrom(existing.progress.priceLog)) || [];
+        progress = { ...(summaryTextAt ? { summaryTextAt } : {}), ...(priceLog.length ? { priceLog } : {}) };
+      }
       let bookingAdded = false;
       let bookingOriginalService = null; // what the booking's service read before this job changed it
       if (draft) {
@@ -425,6 +445,14 @@ module.exports = function fieldReports({ router, pool, requireUser, bookingColum
         [id, updatedService, JSON.stringify(upsells), finalPrice, notes, req.fieldUser.name || req.fieldUser.email,
           customer, phone, address, vehicle, vehicleType, bookingNotes, JSON.stringify(checklist), startedAt, completedAt, workedMinutes],
       );
+      // A correction to the service or the money goes on the price history too.
+      if (serviceChanged || moneyChanged) {
+        const entry = { stage: "edited", at: Date.now(), by: req.fieldUser.name || req.fieldUser.email, service: updatedService || cur.booked_service || "", upsells, total: finalPrice };
+        await client.query(
+          `UPDATE job_reports SET progress = jsonb_set(COALESCE(progress, '{}'::jsonb), '{priceLog}', (COALESCE(progress->'priceLog', '[]'::jsonb) || $2::jsonb)) WHERE id = $1`,
+          [id, JSON.stringify([entry])],
+        );
+      }
       if (cur.booking_id != null && clientChanged) {
         const cols = await bookingColumns();
         const set = { name: customer, phone: bookingPhone(phone), address, car_type: vehicle || vehicleType };
@@ -462,7 +490,7 @@ module.exports = function fieldReports({ router, pool, requireUser, bookingColum
       const fresh = (await pool.query(
         `SELECT id, job_key, booking_id, detailer_email, detailer_name, arrived_at, arrived_distance_m, arrived_override,
                 detailing_started_at, detailing_finished_at, completed_at, worked_minutes, inspection_notes, checklist,
-                before_photos_skipped, after_photos_skipped, photo_list, updated_service, upsells, final_price, status, progress, edited_at, edited_by,
+                before_photos_skipped, after_photos_skipped, photo_list, updated_service, upsells, final_price, quote, status, progress, edited_at, edited_by,
                 customer, phone, address, vehicle, vehicle_type, booking_notes
            FROM job_reports WHERE id = $1`, [id])).rows[0];
       res.json({ success: true, report: toReport(fresh), sheet: sheetResult });

@@ -12,7 +12,7 @@
 // never public: it needs a token from /field/login.
 const express = require("express");
 const crypto = require("crypto");
-const { parseDescription, vehicleType, formatPhone, isJobTitle, hasJobTitle } = require("./fieldParse");
+const { parseDescription, vehicleType, formatPhone, isJobTitle, hasJobTitle, notePrice } = require("./fieldParse");
 const fieldSheet = require("./fieldSheet");
 const fieldText = require("./fieldText");
 
@@ -99,6 +99,11 @@ function toJob(event, booking) {
   const b = booking || {};
   const p = parseDescription(plainText(event.description));
   const loc = readLocation(event.location);
+  // The service and its price are read from the calendar note: that is what
+  // gets corrected when a job changes. The booking's own are only used when
+  // the note says nothing.
+  const noted = notePrice(p.service);
+  const fromNote = noted.total != null || noted.range != null;
   return {
     id: event.id,
     bookingId: booking ? booking.id : null,
@@ -113,15 +118,16 @@ function toJob(event, booking) {
     mapUrl: b.address ? null : loc.mapUrl,
     vehicle: p.vehicle || b.car_type || null,
     vehicleType: p.vehicleType || vehicleType(b.car_type),
-    service: b.service || p.service || null,
+    service: p.service || b.service || null,
     comments: p.comments,
     timeNotes: p.timeNotes,
     otherNotes: p.other,
     salesRep: p.salesRep,
     manager: p.manager,
     detailers: p.detailers,
-    servicePrice: booking ? num(booking.service_price) : null,
-    total: booking ? num(booking.total) : null,
+    servicePrice: fromNote ? noted.total : booking ? num(booking.service_price) : null,
+    total: fromNote ? noted.total : booking ? num(booking.total) : null,
+    priceRange: noted.range, // a website booking's estimate, [low, high]
     bookingStatus: booking ? booking.status : null,
     description: p.text, // without the booking tool's footer and its reschedule/cancel links
   };
