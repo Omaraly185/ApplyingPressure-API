@@ -13,6 +13,7 @@
 // linked to its booking, and a job that had none gets a booking row.
 const express = require("express");
 const { notePrice } = require("./fieldParse");
+const { isVisitKey } = require("./fieldVisits");
 
 const KINDS = ["damage", "before", "after"];
 const IMAGE_TYPES = ["image/jpeg", "image/png", "image/webp"];
@@ -56,6 +57,7 @@ function toReport(r) {
     status: r.status === "in_progress" ? "in_progress" : "completed",
     progress: r.status === "in_progress" && r.progress && typeof r.progress === "object" ? r.progress : {},
     bookingId: r.booking_id,
+    scheduledAt: iso(r.scheduled_at), // when the job was booked for, as the calendar had it then
     detailer: r.detailer_name || r.detailer_email || "",
     arrivedAt: iso(r.arrived_at),
     arrivedDistanceM: r.arrived_distance_m,
@@ -73,6 +75,8 @@ function toReport(r) {
     finalPrice: r.final_price == null ? null : Number(r.final_price),
     quote: r.quote == null ? null : Number(r.quote), // what the client was quoted
     priceLog: r.progress && Array.isArray(r.progress.priceLog) ? r.progress.priceLog : [],
+    // the drive to the next job, worked out once when the detailer arrived (fieldTravel.js)
+    travel: r.progress && r.progress.travel && typeof r.progress.travel === "object" ? r.progress.travel : null,
     editedAt: r.edited_at ? new Date(r.edited_at).toISOString() : null,
     editedBy: r.edited_by || null,
     // Once a job has been corrected in the app, the report's own copy of the
@@ -111,7 +115,7 @@ module.exports = function fieldReports({ router, pool, requireUser, bookingColum
         `SELECT id, job_key, booking_id, detailer_email, detailer_name, arrived_at, arrived_distance_m, arrived_override,
                 detailing_started_at, detailing_finished_at, completed_at, worked_minutes, inspection_notes, checklist,
                 before_photos_skipped, after_photos_skipped, photo_list, updated_service, upsells, final_price, quote, status, progress, edited_at, edited_by,
-                customer, phone, address, vehicle, vehicle_type, booking_notes
+                customer, phone, address, vehicle, vehicle_type, booking_notes, scheduled_at
            FROM job_reports WHERE job_key = ANY($1::text[]) OR booking_id = ANY($2::int[])`,
         [jobKeys.map(String), bookingIds.filter((n) => Number.isInteger(n))],
       );
@@ -217,6 +221,10 @@ module.exports = function fieldReports({ router, pool, requireUser, bookingColum
         const priceLog = priceLogFrom(b.priceLog) || (existing && existing.progress && priceLogFrom(existing.progress.priceLog)) || [];
         progress = { ...(summaryTextAt ? { summaryTextAt } : {}), ...(priceLog.length ? { priceLog } : {}) };
       }
+      // The drive to the next job is worked out by the server (fieldTravel.js) and
+      // kept in progress.travel: whatever the app sends, the saved one stays.
+      delete progress.travel;
+      if (existing && existing.progress && existing.progress.travel) progress.travel = existing.progress.travel;
       let bookingAdded = false;
       let bookingOriginalService = null; // what the booking's service read before this job changed it
       if (draft) {
@@ -232,7 +240,8 @@ module.exports = function fieldReports({ router, pool, requireUser, bookingColum
         // A booking added here records what was actually done and charged.
         // service_price is the booked price; total is what the client paid.
         const fields = { name: job.customer || "Client", phone: bookingPhone(job.phone), date_time: scheduledAt || completedAt, service: withUpsells(finalService || job.service) || null, service_price: quote != null ? quote : finalPrice, total: finalPrice != null ? finalPrice : quote, car_type: job.vehicle || job.vehicleType, address: job.address };
-        if (cols.includes("google_event_id") && !m) fields.google_event_id = jobKey;
+        // (a next-visit id is not a calendar event id: fieldVisits.js)
+        if (cols.includes("google_event_id") && !m && !isVisitKey(jobKey)) fields.google_event_id = jobKey;
         const names = Object.keys(fields).filter((c) => c === "name" || cols.includes(c));
         const r = await client.query(
           `INSERT INTO bookings (${names.join(", ")}) VALUES (${names.map((_, i) => `$${i + 1}`).join(", ")}) RETURNING id`,
@@ -299,15 +308,19 @@ module.exports = function fieldReports({ router, pool, requireUser, bookingColum
       }
       // The client gets a link to their job summary by text, once. If it
       // can't be sent the report is still saved, and saving again retries.
-      let summaryText = summaryTextAt ? { sent: true, already: true } : { sent: false, reason: "Texting isn't set up." };
-      if (!summaryTextAt && summary) {
-        summaryText = await summary.send({ id: rep.id, phone: job.phone, customer: job.customer, completedAt });
-        if (summaryText.sent) {
-          await pool
-            .query("UPDATE job_reports SET progress = COALESCE(progress, '{}'::jsonb) || jsonb_build_object('summaryTextAt', now()) WHERE id = $1", [rep.id])
-            .catch((err) => console.error("Noting the summary text failed:", err.message));
-        }
-      }
+      //
+      // TURNED OFF FOR NOW: completing a job does not text the client.
+      // To turn it back on, delete the line marked OFF and uncomment the block under it.
+      let summaryText = summaryTextAt ? { sent: true, already: true } : { sent: false, reason: "Summary texts are turned off for now." }; // OFF
+      // let summaryText = summaryTextAt ? { sent: true, already: true } : { sent: false, reason: "Texting isn't set up." };
+      // if (!summaryTextAt && summary) {
+      //   summaryText = await summary.send({ id: rep.id, phone: job.phone, customer: job.customer, completedAt });
+      //   if (summaryText.sent) {
+      //     await pool
+      //       .query("UPDATE job_reports SET progress = COALESCE(progress, '{}'::jsonb) || jsonb_build_object('summaryTextAt', now()) WHERE id = $1", [rep.id])
+      //       .catch((err) => console.error("Noting the summary text failed:", err.message));
+      //   }
+      // }
       res.json({ success: true, reportId: rep.id, bookingId, bookingAdded, sheet: sheetResult, summaryText });
     } catch (err) {
       await client.query("ROLLBACK").catch(() => {});

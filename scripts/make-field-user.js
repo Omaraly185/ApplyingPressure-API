@@ -1,6 +1,8 @@
 // Makes one entry for the FIELD_USERS environment variable (field app sign-in).
 //
 //   node scripts/make-field-user.js <email> <name>
+//   node scripts/make-field-user.js --role sales <email> <name>     (a sales rep: sees the Sales Desk only)
+//   node scripts/make-field-user.js --role admin <email> <name>     (sees both the field app and the Sales Desk)
 //
 // Asks for the password without showing it, then prints the entry. The
 // password itself is never stored: only a salted scrypt hash.
@@ -8,9 +10,12 @@ const crypto = require("crypto");
 const readline = require("readline");
 const { hashPassword } = require("../field");
 
-const [email, ...nameParts] = process.argv.slice(2);
-if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-  console.error("Usage: node scripts/make-field-user.js <email> <name>");
+const args = process.argv.slice(2);
+const roleAt = args.indexOf("--role");
+const role = roleAt >= 0 ? String(args.splice(roleAt, 2)[1] || "").toLowerCase() : "detailer";
+const [email, ...nameParts] = args;
+if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !["detailer", "sales", "admin"].includes(role)) {
+  console.error("Usage: node scripts/make-field-user.js [--role detailer|sales|admin] <email> <name>");
   process.exit(1);
 }
 
@@ -24,7 +29,7 @@ rl.question("Password (10+ characters): ", (password) => {
     process.exit(1);
   }
   const salt = crypto.randomBytes(16).toString("hex");
-  const entry = { email: email.toLowerCase(), name: nameParts.join(" "), salt, hash: hashPassword(password, salt) };
+  const entry = { email: email.toLowerCase(), name: nameParts.join(" "), ...(role === "detailer" ? {} : { role }), salt, hash: hashPassword(password, salt) };
   console.log("Add this object to the FIELD_USERS array (a JSON list) in Railway:\n");
   console.log(JSON.stringify(entry));
   console.log("\nExample with one user:  FIELD_USERS=[" + JSON.stringify(entry) + "]");

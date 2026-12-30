@@ -392,3 +392,68 @@ app's. The website (`next.config.js`, `rewrites`) passes `/summary/:token` on
 to this API's `/field/summary/:token`; it uses the Railway address unless the
 website's `SUMMARY_API_URL` says otherwise. Both the API and the website have
 to be deployed for a link to open.
+
+## Sales Desk (sales reps)
+
+A desktop screen in the same field app, for a sales rep on a call. It answers
+three questions and changes nothing (appointments are still booked in
+LeadConnector): do we serve this ZIP, what does the job cost and how long is
+it, and when could it fit given the schedule, the drive and the weather.
+
+Code: `sales/` here (routes in `sales/index.js`), `src/sales/` in the field app.
+
+### Roles
+
+Each `FIELD_USERS` entry may carry `"role"`:
+
+| role | sees | API |
+|---|---|---|
+| `detailer` (default, and every account made before roles) | the field app | everything except `/field/sales/...` |
+| `sales` | the Sales Desk only | only `/field/sales/...` |
+| `admin` | both, with a switch | both |
+
+Make a sales rep: `node scripts/make-field-user.js --role sales <email> <name>`
+and add the printed entry to `FIELD_USERS`. The role is read from `FIELD_USERS`
+on every request, so changing it takes effect on the next deploy.
+
+### Settings
+
+| Variable | What it does |
+|---|---|
+| (none needed) | The hourly forecast comes from the U.S. National Weather Service: free, no key, about six and a half days ahead. Days past that show "Weather pending". |
+| `WEATHERAPI_KEY` | Optional: use WeatherAPI.com instead (free plan 3 days, Starter $7/month 7 days). |
+| `SALES_WEATHER` | Optional: `nws`, `weatherapi` or `none` to pick the source outright. |
+| `NWS_USER_AGENT` | Optional: how this server names itself to the Weather Service, which asks for a contact, e.g. `(yoursite.com, you@yoursite.com)`. Default is a generic name. |
+| `SALES_VAN_BASE`, `SALES_VAN_BASE_NAME` | Where the van starts and ends every day (`lat,lng`, and what to call it). Default: Astoria Park. |
+| `SALES_OSRM_URL` | Another OSRM server for driving times. Default: the public demo server (no uptime promise). |
+| `SALES_ADDRESS_LOOKUPS=off` | Don't look up (and save) map positions for jobs that have none yet. Those jobs then show as "not on the map" with a rough drive time. |
+| `SALES_ROUTING=estimate` | Skip the routing service and use straight-line estimates. |
+| `SALES_WEATHER_MOCK=1` | Development only: a made-up forecast. Ignored on a deployed server. |
+
+Business rules live in files, not in the screens:
+
+- `sales/servedZips.json`, `sales/serviceArea.js`: served and excluded ZIPs, travel fees, minimums, per-ZIP limits. The served list is a copy of the website's (`monthlyValidation.js`).
+- `sales/config.js`: vans, working hours, days off, set-up and pack-up time, weather limits.
+- **Traffic-aware drive times (TomTom)**: `sales/tomtom.js` (the TomTom Calculate Route request), `sales/traffic.js` (the one service everything goes through), `sales/usage.js` (the monthly count), `fieldTravel.js` (the detailers' "leave by" time). Rules are in `sales/config.js` under `travel`.
+  - Set `TOMTOM_API_KEY` on the server (never in the app). Without it nothing breaks: the Sales Desk uses plain driving times (OSRM, no traffic) and the detailers' card says the drive time isn't available. `TOMTOM_MONTHLY_LIMIT` (default 20000) is the number of requests a month we allow ourselves; `SALES_TRAFFIC=off` turns TomTom off; `SALES_TRAFFIC=mock` is made-up traffic for local trials only.
+  - Run `migrations/015_routing_usage.sql` so the monthly count survives restarts (until then it is counted in memory).
+  - Usage: below 80% normal; 80% a notice for admins on the Sales Desk; 90% only the detailers' calculations go out (the Sales Desk falls back to plain driving times); 100% no requests.
+  - Sales Desk openings: a job after another job starts no earlier than that job's end + the drive + a 10-minute buffer, and must leave the drive + 10 minutes before the next job. Each drive is asked for the time it would start. "Additional driving" uses raw drives only. Spare time before the next job: 15 minutes or more is comfortable, less is tight. `holdDriveTime: false` in `sales/config.js` goes back to "the van is free the minute a job ends".
+  - Detailers: when one has arrived at a job, `GET /field/travel/next?job=<id>` works out the drive to the next job of the day once (leaving when the current job is expected to end) and saves it in that job's report (`progress.travel`). Later calls return the saved one. Leave by = next start - drive - 10 minutes. The app's Next Appointment card and the Sales Desk's Upcoming page both read the saved estimate and count down on their own clocks.
+- `sales/upcoming.js`: the "Upcoming appointments" tab. `GET /field/sales/upcoming?days=7` lists the booked jobs still to come with the forecast at each job's own address, hour by hour: **At risk** (an hour the rules block: below 35°F, gusts above 25 mph, rain chance above 40% or snow), **Watch** (35–39°F or gusts of 21–25 mph), **Clear**, or **Pending** (no forecast yet). Read-only.
+- Field app `src/data/services.js`: prices (the booking page's). `src/sales/salesConfig.js`: how long a job takes.
+
+Calendar entries titled "day off", "vacation", "unavailable", "blocked" and
+the like count as time the van can't work; an all-day one closes the day.
+
+### Outside services
+
+Only a ZIP code or map coordinates are ever sent out, never a client's name,
+phone or address text: U.S. Census TIGERweb (ZIP outline), Zippopotam.us (ZIP
+place name), the National Weather Service (forecast), OSRM (driving times).
+
+### Trying it locally
+
+`npm run dev:field` starts a stand-in API on port 4200 with made-up jobs and
+weather: sign in as `sales@example.com`, `admin@example.com` or
+`dev@example.com` (password `dev-password-1`). `npm test` runs the rules.

@@ -7,6 +7,11 @@
 //   GET  /field/sheet   (signed in)                 -> { configured, headers, rows }
 //   GET  /field/history?from=YYYY-MM-DD (signed in) -> { jobs: [...] } past bookings from the database
 //   POST /field/reports ...                         a completed job's report and photos (fieldReports.js)
+//   GET  /field/sales/...                           the Sales Desk, for sales reps (sales/index.js)
+//
+// Roles: every FIELD_USERS entry may carry "role": "detailer" (the default),
+// "sales" or "admin". A sales rep only reaches /field/sales/...; a detailer
+// reaches everything else; an admin reaches both.
 //
 // Jobs carry client names, phone numbers and addresses, so /field/jobs is
 // never public: it needs a token from /field/login.
@@ -14,6 +19,7 @@ const express = require("express");
 const crypto = require("crypto");
 const { parseDescription, vehicleType, formatPhone, isJobTitle, hasJobTitle, notePrice } = require("./fieldParse");
 const fieldSheet = require("./fieldSheet");
+const { nextVisitKey } = require("./fieldVisits");
 const fieldText = require("./fieldText");
 
 const TOKEN_HOURS = Number(process.env.FIELD_TOKEN_HOURS) || 12;
@@ -21,10 +27,14 @@ const MAX_FAILS = 8; // failed sign-ins allowed per email + address ...
 const FAIL_WINDOW_MS = 15 * 60 * 1000; // ... in this long
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+const ROLES = ["detailer", "sales", "admin"];
+// Anything unknown or missing is a detailer, as every account was before roles.
+const roleOf = (u) => (ROLES.includes(String((u && u.role) || "").toLowerCase()) ? String(u.role).toLowerCase() : "detailer");
+
 function loadUsers() {
   try {
     const list = JSON.parse(process.env.FIELD_USERS || "[]");
-    return Array.isArray(list) ? list.filter((u) => u && u.email && u.salt && u.hash) : [];
+    return Array.isArray(list) ? list.filter((u) => u && u.email && u.salt && u.hash).map((u) => ({ ...u, role: roleOf(u) })) : [];
   } catch (err) {
     console.error("FIELD_USERS is not valid JSON; field sign-in is disabled.");
     return [];
@@ -139,7 +149,7 @@ function toJob(event, booking) {
 //         listSheetTabs({ spreadsheetId }) -> Promise<string[]>       (optional)
 //         writeSheet({ spreadsheetId, data: [{ range, values }] })    (optional: completed jobs are added to the sheet)
 //         copySheetTab({ spreadsheetId, from, title })                (optional: a new month's tab is copied from "Template") }
-module.exports = function fieldRouter({ pool, listEvents, geocode = require("./fieldGeocode"), resolveMapLink = require("./fieldGeocode").resolveMapLink, readSheet, listSheetTabs, writeSheet, copySheetTab, textSender }) {
+module.exports = function fieldRouter({ pool, listEvents, geocode = require("./fieldGeocode"), resolveMapLink = require("./fieldGeocode").resolveMapLink, readSheet, listSheetTabs, writeSheet, copySheetTab, traffic, textSender }) {
   const router = express.Router();
   const secret = process.env.FIELD_TOKEN_SECRET || "";
   const users = loadUsers();
@@ -194,19 +204,27 @@ module.exports = function fieldRouter({ pool, listEvents, geocode = require("./f
     }
     fails.delete(key);
     const { token, exp } = makeToken(user, secret);
-    res.json({ success: true, token, expiresAt: new Date(exp).toISOString(), user: { email: user.email, name: user.name || "" } });
+    res.json({ success: true, token, expiresAt: new Date(exp).toISOString(), user: { email: user.email, name: user.name || "", role: user.role } });
   });
 
   function requireUser(req, res, next) {
     const m = /^Bearer (.+)$/.exec(req.headers.authorization || "");
     const data = m && readToken(m[1], secret);
     // A removed user's token stops working as soon as FIELD_USERS changes.
-    if (!data || !users.some((u) => String(u.email).toLowerCase() === data.e)) {
-      return res.status(401).json({ success: false, message: "Sign in again." });
+    const user = data && users.find((u) => String(u.email).toLowerCase() === data.e);
+    if (!user) return res.status(401).json({ success: false, message: "Sign in again." });
+    // The role is read from FIELD_USERS on every request, not from the token,
+    // so changing someone's role takes effect at once.
+    req.fieldUser = { email: data.e, name: data.n, role: user.role };
+    // A sales rep sees the Sales Desk only: no job reports, photos, checklists,
+    // texting or anything else the detailers' app does.
+    if (user.role === "sales" && !req.path.startsWith("/sales/")) {
+      return res.status(403).json({ success: false, message: "Your account can't do that." });
     }
-    req.fieldUser = { email: data.e, name: data.n };
     next();
   }
+  const requireRole = (...roles) => (req, res, next) =>
+    roles.includes(req.fieldUser && req.fieldUser.role) ? next() : res.status(403).json({ success: false, message: "Your account can't open this." });
 
   // Reports saved from the field app when a job is completed (its own file).
   const texter = textSender || fieldText.create();
@@ -231,6 +249,19 @@ module.exports = function fieldRouter({ pool, listEvents, geocode = require("./f
     }
 
     try {
+      const { jobs, bookingDetails } = await calendar(from, to);
+      res.json({ success: true, bookingDetails, jobs });
+    } catch (err) {
+      console.error("Error loading field jobs:", err.message);
+      res.status(502).json({ success: false, message: "Could not load jobs from the calendar." });
+    }
+  });
+
+  // The jobs on the calendar between two moments (ms), with their booking,
+  // report and saved map position. Shared by the detailers' job list above and
+  // the Sales Desk. -> { jobs, bookingDetails, events (every calendar entry in the range) }
+  async function calendar(from, to) {
+    {
       const events = [];
       let pageToken;
       do {
@@ -270,19 +301,41 @@ module.exports = function fieldRouter({ pool, listEvents, geocode = require("./f
       }
       // Keep an event when its title says it's a job, or it has a booking, or
       // its description names a car or a service. Other entries are personal.
-      const jobs = timed
+      let jobs = timed
         .map((e) => toJob(e, byEvent.get(e.id)))
         .filter((j) => hasJobTitle(j.title) || j.bookingId || j.vehicle || j.service);
       // A job with a saved report was completed in the field app.
       const reports = await reportsFor({ jobKeys: jobs.map((j) => j.id), bookingIds: jobs.map((j) => j.bookingId).filter(Boolean) });
       for (const j of jobs) j.report = reports.byKey.get(j.id) || reports.byBooking.get(j.bookingId) || null;
+      // A finished visit moved to a later day on the calendar is the client's
+      // next visit (fieldVisits.js): a job of its own, with its own report and
+      // booking. The visit already done stays in the bookings history.
+      const again = [];
+      jobs = jobs.map((j) => {
+        const key = nextVisitKey(j);
+        if (!key) return j;
+        const next = { ...toJob(timed.find((e) => e.id === j.id)), id: key, eventId: j.id, report: null };
+        again.push(next);
+        return next;
+      });
+      if (again.length) {
+        const theirs = await reportsFor({ jobKeys: again.map((j) => j.id) });
+        for (const j of again) {
+          j.report = theirs.byKey.get(j.id) || null;
+          if (j.report) j.bookingId = j.report.bookingId;
+        }
+      }
       await places.attach(jobs);
-      res.json({ success: true, bookingDetails, jobs });
-    } catch (err) {
-      console.error("Error loading field jobs:", err.message);
-      res.status(502).json({ success: false, message: "Could not load jobs from the calendar." });
+      return { jobs, bookingDetails, events };
     }
-  });
+  }
+
+  // Traffic-aware drive times (TomTom when TOMTOM_API_KEY is set): one service
+  // for the Sales Desk's openings and the detailers' "leave by" time.
+  const salesConfig = require("./sales/config");
+  const jams = traffic || require("./sales/traffic").fromEnv({ pool, config: salesConfig });
+  require("./sales")({ router, requireUser, requireRole, calendar, places, traffic: jams });
+  require("./fieldTravel")({ router, pool, requireUser, calendar, places, traffic: jams, config: salesConfig });
 
   // Past jobs from the bookings table (website bookings and the imported older
   // jobs), newest first, from ?from (default 1 Jan 2025) up to now. The

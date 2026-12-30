@@ -5,7 +5,8 @@
   "scripts": {
     "build": "echo 'No build step'",
     "migrate": "node scripts/migrate.js",
-    "dev:field": "node scripts/dev-field-server.js"
+    "dev:field": "node scripts/dev-field-server.js",
+    "test": "node --test"
   },
   "dependencies": {
     "cors": "^2.8.5",
